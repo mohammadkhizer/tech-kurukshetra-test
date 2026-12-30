@@ -1,16 +1,19 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { dbConnect } from '@/lib/mongodb';
 import Event from '@/lib/models/Event';
 import { EVENTS_DATA } from '@/data/events';
 import { formatPrize } from '@/lib/format-helpers';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limit';
 
-export const revalidate = 180;
+export const dynamic = 'force-dynamic';
 
 const CACHE_HEADERS = {
   'Cache-Control': 'public, s-maxage=180, stale-while-revalidate=360',
 };
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const limitResult = await checkRateLimit(req, 'public_read', RATE_LIMITS.publicRead.max, RATE_LIMITS.publicRead.windowMs);
+  if (!limitResult.success) return rateLimitResponse(limitResult);
   try {
     const conn = await dbConnect();
     if (conn) {

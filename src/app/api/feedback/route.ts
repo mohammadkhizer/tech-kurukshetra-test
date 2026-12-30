@@ -4,8 +4,18 @@ import Feedback from '@/lib/models/Feedback';
 import { sanitizeString, sanitizeObject } from '@/lib/sanitizer';
 import { FeedbackSubmitSchema } from '@/lib/schemas';
 import { enqueueJob } from '@/lib/queue-processor';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
+  const limitResult = await checkRateLimit(
+    req,
+    'feedback_submit',
+    RATE_LIMITS.contactFeedback.max,
+    RATE_LIMITS.contactFeedback.windowMs
+  );
+  if (!limitResult.success) {
+    return rateLimitResponse(limitResult);
+  }
   try {
     const rawBody = await req.json();
 

@@ -7,9 +7,10 @@
  */
 
 // ── Canonical identity ────────────────────────────────────────────────────────
-export const SITE_URL   = 'https://www.techkurukshetra.in';
+// TODO: Replace /main-logo.png with a dedicated 1200x630 /og-image.png asset when designed
+export const SITE_URL   = process.env.NEXT_PUBLIC_SITE_URL || 'https://www.techkurukshetra.in';
 export const SITE_NAME  = 'TECH KURUKSHETRA';
-export const OG_IMAGE   = `${SITE_URL}/og-image.png`;
+export const OG_IMAGE   = `${SITE_URL}/main-logo.png`;
 export const LOGO_URL   = `${SITE_URL}/favicon.ico`;
 
 // Event facts — update these when official dates are confirmed

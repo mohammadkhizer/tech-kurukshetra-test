@@ -1,13 +1,6 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  typescript: {
-    ignoreBuildErrors: true,
-  },
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   images: {
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [
@@ -31,17 +24,10 @@ const nextConfig: NextConfig = {
       },
       {
         protocol: 'https',
-        hostname: 'techaura26.netlify.app',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
         hostname: 'svgu.ac.in',
         port: '',
         pathname: '/**',
       },
-      // Sponsor logo CDN hosts
       {
         protocol: 'https',
         hostname: 'github.githubassets.com',
@@ -75,16 +61,16 @@ const nextConfig: NextConfig = {
     ],
   },
   async headers() {
-    return [
+    const noStoreHeaders = [
       {
-        source: '/:path*',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: 'no-store, no-cache, must-revalidate, proxy-revalidate',
-          },
-        ],
+        key: 'Cache-Control',
+        value: 'no-store, no-cache, must-revalidate, proxy-revalidate',
       },
+    ];
+    return [
+      { source: '/admin/:path*', headers: noStoreHeaders },
+      { source: '/api/admin/:path*', headers: noStoreHeaders },
+      { source: '/api/sheets', headers: noStoreHeaders },
     ];
   },
 };

@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbConnect } from '@/lib/mongodb';
 import Registration from '@/lib/models/Registration';
+import { verifyAdminAuth } from '@/lib/admin-auth';
 
 export async function GET(req: NextRequest) {
+  if (!(await verifyAdminAuth())) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
+  }
   try {
     const conn = await dbConnect();
     if (!conn) {

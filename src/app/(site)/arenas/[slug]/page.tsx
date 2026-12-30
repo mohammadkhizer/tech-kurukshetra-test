@@ -123,42 +123,66 @@ export default function ArenaDetailPage() {
   const contact = event.coordinatorContact;
   const feeDisplay = event.entryFee !== undefined ? (typeof event.entryFee === 'number' ? `₹${event.entryFee}` : event.entryFee) : event.registrationFee || 'Free';
 
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'Event',
-    name: event.name,
-    url: `https://www.techkurukshetra.in/arenas/${event.slug}`,
-    startDate: event.date || event.startTime || '2027-01-20',
-    endDate: event.endTime || '2027-01-21',
-    eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
-    eventStatus: 'https://schema.org/EventScheduled',
-    location: {
-      '@type': 'Place',
-      name: venueDisplay,
-      address: {
-        '@type': 'PostalAddress',
-        streetAddress: 'Chimanbhai Patel Institute Campus, SG Highway',
-        addressLocality: 'Ahmedabad',
-        postalCode: '380015',
-        addressRegion: 'GJ',
-        addressCountry: 'IN',
-      },
-    },
-    image: imgSrc ? [imgSrc] : [],
-    description: event.longDescription || event.description,
-    organizer: {
-      '@type': 'Organization',
-      name: 'TECH KURUKSHETRA',
-      url: 'https://www.techkurukshetra.in',
-    },
-    offers: {
-      '@type': 'Offer',
-      price: typeof event.entryFee === 'number' ? String(event.entryFee) : '0',
-      priceCurrency: 'INR',
-      availability: 'https://schema.org/InStock',
-      url: `https://www.techkurukshetra.in/register?event=${event.slug}`,
-    },
-  };
+  const isPlaceholder = (val?: unknown) =>
+    typeof val !== 'string' || !val.trim() || /placeholder|tbd|tba/i.test(val);
+
+  const realStartDate = !isPlaceholder(event.date)
+    ? event.date
+    : !isPlaceholder(event.startTime)
+    ? event.startTime
+    : null;
+  const realVenue = !isPlaceholder(event.venue)
+    ? event.venue
+    : !isPlaceholder(event.location)
+    ? event.location
+    : null;
+
+  // Emit Event JSON-LD only when required fields (name, real startDate, real venue) are non-placeholder
+  const jsonLd =
+    event.name && realStartDate && realVenue
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'Event',
+          name: event.name,
+          url: `https://www.techkurukshetra.in/arenas/${event.slug}`,
+          startDate: realStartDate,
+          ...(!isPlaceholder(event.endTime) ? { endDate: event.endTime } : {}),
+          eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+          eventStatus: 'https://schema.org/EventScheduled',
+          location: {
+            '@type': 'Place',
+            name: realVenue,
+            address: {
+              '@type': 'PostalAddress',
+              streetAddress: 'Chimanbhai Patel Institute Campus, SG Highway',
+              addressLocality: 'Ahmedabad',
+              postalCode: '380015',
+              addressRegion: 'GJ',
+              addressCountry: 'IN',
+            },
+          },
+          ...(imgSrc && !isPlaceholder(imgSrc) ? { image: [imgSrc] } : {}),
+          ...(!isPlaceholder(event.longDescription || event.description)
+            ? { description: event.longDescription || event.description }
+            : {}),
+          organizer: {
+            '@type': 'Organization',
+            name: 'TECH KURUKSHETRA',
+            url: 'https://www.techkurukshetra.in',
+          },
+          ...(typeof event.entryFee === 'number' || event.entryFee === 'Free'
+            ? {
+                offers: {
+                  '@type': 'Offer',
+                  price: typeof event.entryFee === 'number' ? String(event.entryFee) : '0',
+                  priceCurrency: 'INR',
+                  availability: 'https://schema.org/InStock',
+                  url: `https://www.techkurukshetra.in/register?event=${event.slug}`,
+                },
+              }
+            : {}),
+        }
+      : null;
 
   const breadcrumbLd = {
     '@context': 'https://schema.org',
@@ -172,11 +196,13 @@ export default function ArenaDetailPage() {
 
   return (
     <>
-      <Script
-        id="event-jsonld"
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
+      {jsonLd && (
+        <Script
+          id="event-jsonld"
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        />
+      )}
       <Script
         id="breadcrumb-jsonld"
         type="application/ld+json"

@@ -82,7 +82,8 @@ const architectCategories = [
 
 function AdminSponsorRow({ sponsor, onDelete }: { sponsor: any; onDelete: (id: string) => void }) {
   const [imgErr, setImgErr] = useState(false);
-  const logoUrl = decodeHtmlEntities(sponsor.logoUrl || '');
+  const rawLogoUrl = decodeHtmlEntities(sponsor.logoUrl || '');
+  const logoUrl = /^(https?:\/\/|\/)/i.test(rawLogoUrl) ? rawLogoUrl : '';
 
   return (
     <div className="glass-panel p-4 border-white/5 bg-white/5 flex items-center justify-between">
@@ -335,6 +336,31 @@ export default function DashboardPage() {
 
   const { data: heroData, isLoading: heroDataLoading } = useFetch<any>(isAuthorized ? '/api/admin/hero' : null);
   const { data: counterData, isLoading: counterDataLoading } = useFetch<any>(isAuthorized ? '/api/admin/counters' : null);
+  const { data: siteConfigData } = useFetch<any>(isAuthorized ? '/api/admin/config' : null);
+  const [eventDateInput, setEventDateInput] = useState('');
+
+  useEffect(() => {
+    if (siteConfigData?.eventDate !== undefined) {
+      setEventDateInput(siteConfigData.eventDate || '');
+    }
+  }, [siteConfigData]);
+
+  const handleUpdateEventDate = async () => {
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventDate: eventDateInput }),
+      });
+      if (res.ok) {
+        toast({ title: "Event Date Updated", description: "Countdown target date saved to database." });
+      } else {
+        toast({ variant: "destructive", title: "Update Failed", description: "Could not save event date." });
+      }
+    } catch {
+      toast({ variant: "destructive", title: "Update Failed", description: "Could not save event date." });
+    }
+  };
 
 
   useEffect(() => {
@@ -950,7 +976,32 @@ export default function DashboardPage() {
       }
     };
     
-    const handleUpdateRegistration = async () => {
+    const [reissuedLink, setReissuedLink] = useState<string | null>(null);
+
+  const handleReissuePaymentToken = async () => {
+    if (!editingRegistration) return;
+    const targetId = editingRegistration.orderId || editingRegistration.id;
+    if (!targetId) return;
+    try {
+      const res = await fetch(`/api/admin/registrations/${encodeURIComponent(targetId)}/payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reissue_token', reason: 'Admin dashboard reissue' }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success && json.paymentToken) {
+        const link = `${window.location.origin}/register?orderId=${encodeURIComponent(targetId)}#token=${encodeURIComponent(json.paymentToken)}`;
+        setReissuedLink(link);
+        toast({ title: 'Payment Token Reissued', description: 'Copy the 30-minute link shown in the modal.' });
+      } else {
+        toast({ variant: 'destructive', title: 'Reissue Failed', description: json.message || 'Could not reissue token.' });
+      }
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Could not reissue payment token.' });
+    }
+  };
+
+  const handleUpdateRegistration = async () => {
       if (!editingRegistration) return;
       const { id, orderId, ...dataToUpdate } = editingRegistration;
       const targetId = id || orderId;
@@ -962,6 +1013,32 @@ export default function DashboardPage() {
       
       setRegistrationsLoading(true);
       try {
+        const cleanUtr = String(dataToUpdate.utrNumber || '').trim();
+        if (/^\d{12}$/.test(cleanUtr)) {
+          const statusMap: Record<string, 'completed' | 'rejected' | 'pending_verification'> = {
+            Verified: 'completed',
+            completed: 'completed',
+            Failed: 'rejected',
+            Refunded: 'rejected',
+            rejected: 'rejected',
+          };
+          const payRes = await fetch(`/api/admin/registrations/${encodeURIComponent(orderId || targetId)}/payment`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'correct_utr',
+              utrNumber: cleanUtr,
+              paymentStatus: statusMap[dataToUpdate.paymentStatus] || 'pending_verification',
+              reason: 'Admin dashboard edit',
+            }),
+          });
+          const payJson = await payRes.json();
+          if (!payRes.ok || !payJson.success) {
+            toast({ variant: 'destructive', title: 'UTR Update Failed', description: payJson.message || 'Duplicate or invalid UTR.' });
+            return;
+          }
+        }
+
         const res = await fetch(`/api/admin/registrations/${encodeURIComponent(targetId)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -970,6 +1047,7 @@ export default function DashboardPage() {
         const json = await res.json();
         if (res.ok && json.success) {
           toast({ title: "Registration Updated", description: "Participant details have been saved." });
+          setReissuedLink(null);
           setEditingRegistration(null);
           await fetchRegistrations();
         } else {
@@ -1150,6 +1228,20 @@ export default function DashboardPage() {
               <Button onClick={handleUpdateHero} className="bg-primary hover:bg-primary/80 rounded-none font-headline tracking-widest text-[10px] py-6 px-8">
                 <Save className="w-4 h-4 mr-2" /> UPDATE HERO PROTOCOL
               </Button>
+              <div className="pt-6 border-t border-white/10 space-y-3">
+                <Label className="text-[10px] uppercase tracking-widest">Event Countdown Target Date (ISO 8601, DB-backed)</Label>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <Input
+                    value={eventDateInput}
+                    onChange={(e) => setEventDateInput(e.target.value)}
+                    placeholder="2027-01-23T00:00:00+05:30"
+                    className="bg-white/5 border-white/10 rounded-none flex-1"
+                  />
+                  <Button onClick={handleUpdateEventDate} className="bg-accent hover:bg-accent/80 rounded-none font-headline tracking-widest text-[10px] px-6">
+                    <Save className="w-4 h-4 mr-2" /> SAVE EVENT DATE
+                  </Button>
+                </div>
+              </div>
             </CardContent>
           </Card>
 
@@ -2331,6 +2423,14 @@ export default function DashboardPage() {
                       checked={editingRegistration.isVerified || false}
                       onCheckedChange={(checked) => handleRegistrationSwitchChange('isVerified', checked)}
                     />
+                  </div>
+                  <div className="space-y-2 pt-2 border-t border-white/10">
+                    <Button type="button" variant="outline" onClick={handleReissuePaymentToken} className="w-full rounded-none border-white/20 text-xs uppercase tracking-widest">
+                      Reissue Payment Token (30m)
+                    </Button>
+                    {reissuedLink && (
+                      <Input readOnly value={reissuedLink} onClick={(e) => (e.target as HTMLInputElement).select()} className="bg-black/60 border-primary/40 rounded-none text-[11px] font-mono text-primary" />
+                    )}
                   </div>
                 </div>
               )}

@@ -1,3 +1,4 @@
+import 'server-only';
 import nodemailer from 'nodemailer';
 
 const DEFAULT_ADMIN_EMAIL = 'btech_events@svgu.ac.in';
@@ -355,7 +356,7 @@ export async function sendFeedbackAdminNotification(payload: {
   }
 }
 
-function escapeHtml(str: any): string {
+export function escapeHtml(str: any): string {
 
   if (typeof str !== 'string') return String(str || '');
   return str

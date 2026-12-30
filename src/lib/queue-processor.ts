@@ -1,3 +1,8 @@
+import 'server-only';
+import { after } from 'next/server';
+import { dbConnect } from '@/lib/mongodb';
+import BackgroundJob from '@/lib/models/BackgroundJob';
+import { sanitizeSheetCell } from '@/lib/sanitizer';
 /**
  * Non-Blocking Async Queue Processor
  * Handles background tasks (Google Sheets sync, confirmation emails) asynchronously
@@ -38,15 +43,76 @@ export function enqueueJob(
     createdAt: new Date().toISOString(),
   };
 
-  // Schedule background processing without blocking the execution stack
-  if (typeof setImmediate !== 'undefined') {
-    setImmediate(() => processJob(job));
-  } else {
-    setTimeout(() => processJob(job), 0);
+  const run = async () => {
+    try {
+      const conn = await dbConnect();
+      if (conn) {
+        await BackgroundJob.findOneAndUpdate(
+          { jobId: job.id },
+          { $setOnInsert: { jobId: job.id, type: job.type, payload: job.payload, status: 'pending', attempts: 0, maxRetries: job.maxRetries } },
+          { upsert: true }
+        );
+      }
+    } catch {
+      // Non-fatal if DB unavailable during enqueue
+    }
+    await processJob(job);
+  };
+
+  // Use Next.js after() so serverless platforms keep the invocation alive until completion
+  try {
+    after(run);
+  } catch {
+    // Fallback outside Next.js request context
+    setImmediate(() => {
+      void run();
+    });
   }
 }
 
-async function processJob(job: QueueJob): Promise<void> {
+export async function recoverPendingJobs(limit = 20): Promise<number> {
+  const conn = await dbConnect();
+  if (!conn) return 0;
+
+  const staleBefore = new Date(Date.now() - 5 * 60 * 1000);
+  const candidates = await BackgroundJob.find({
+    status: { $in: ['pending', 'failed'] },
+    $expr: { $lt: ['$attempts', '$maxRetries'] },
+    $or: [{ lockedAt: null }, { lockedAt: { $exists: false } }, { lockedAt: { $lt: staleBefore } }],
+  })
+    .sort({ createdAt: 1 })
+    .limit(limit)
+    .lean();
+
+  let recovered = 0;
+  for (const doc of candidates as any[]) {
+    // Atomically claim the job so concurrent recovery runs cannot duplicate it
+    const claimed = await BackgroundJob.findOneAndUpdate(
+      {
+        jobId: doc.jobId,
+        status: { $in: ['pending', 'failed'] },
+        $or: [{ lockedAt: null }, { lockedAt: { $exists: false } }, { lockedAt: { $lt: staleBefore } }],
+      },
+      { $set: { lockedAt: new Date() } },
+      { new: true }
+    ).lean() as any;
+
+    if (!claimed) continue;
+
+    const ok = await processJob({
+      id: claimed.jobId,
+      type: claimed.type,
+      payload: { ...(claimed.payload || {}), __jobId: claimed.jobId },
+      attempts: claimed.attempts || 0,
+      maxRetries: claimed.maxRetries || MAX_RETRIES,
+      createdAt: claimed.createdAt ? new Date(claimed.createdAt).toISOString() : new Date().toISOString(),
+    });
+    if (ok) recovered += 1;
+  }
+  return recovered;
+}
+
+async function processJob(job: QueueJob): Promise<boolean> {
   job.attempts += 1;
 
   try {
@@ -74,6 +140,19 @@ async function processJob(job: QueueJob): Promise<void> {
       default:
         console.warn(`[QueueProcessor] Unknown job type: ${(job as any).type}`);
     }
+
+    try {
+      const conn = await dbConnect();
+      if (conn) {
+        await BackgroundJob.findOneAndUpdate(
+          { jobId: job.id },
+          { $set: { status: 'completed', attempts: job.attempts, lockedAt: null } }
+        );
+      }
+    } catch {
+      // Non-fatal status update failure
+    }
+    return true;
   } catch (err: any) {
     console.error(
       `[QueueProcessor] Job ${job.id} (${job.type}) failed attempt ${job.attempts}/${job.maxRetries}:`,
@@ -86,11 +165,33 @@ async function processJob(job: QueueJob): Promise<void> {
       setTimeout(() => processJob(job), backoffMs);
     } else {
       console.error(
-        `[QueueProcessor] EXHAUSTED RETRIES for job ${job.id} (${job.type}). Payload:`,
-        JSON.stringify(job.payload)
+        `[QueueProcessor] EXHAUSTED RETRIES for job ${job.id} (${job.type}). Persisting to BackgroundJob.`
       );
       failedJobsStore.push(job);
+      try {
+        const conn = await dbConnect();
+        if (conn) {
+          await BackgroundJob.findOneAndUpdate(
+            { jobId: job.id },
+            {
+              $set: {
+                type: job.type,
+                payload: job.payload,
+                status: 'failed',
+                attempts: job.attempts,
+                maxRetries: job.maxRetries,
+                lockedAt: null,
+                lastError: String(err?.message || err),
+              },
+            },
+            { upsert: true }
+          );
+        }
+      } catch (dbErr) {
+        console.error('[QueueProcessor] Failed to persist dead-letter job:', dbErr);
+      }
     }
+    return false;
   }
 }
 
@@ -98,26 +199,27 @@ async function processJob(job: QueueJob): Promise<void> {
  * Worker helper to post registration data to Google Apps Script
  */
 async function syncToGoogleSheets(payload: Record<string, any>): Promise<void> {
-  const scriptUrl = process.env.GOOGLE_SCRIPT_URL || process.env.NEXT_PUBLIC_GOOGLE_SCRIPT_URL;
+  const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
   if (!scriptUrl) {
     console.log('[QueueProcessor] Google Script URL not configured. Skipping external Sheets sync.');
     return;
   }
 
   const mappedPayload = {
-    'ORDER ID': payload.orderId || '',
-    'NAME': payload.name || '',
-    'EMAIL': payload.email || '',
-    'MOBILE NO.': payload.phone || '',
-    'INSTITUTION NAME': payload.college || '',
-    'BRACH & SEM': payload.rawPayload?.course || payload.rawPayload?.yearOfStudy || '',
-    'EVENT NAME': payload.eventSlug || '',
-    'CATEGORY': payload.rawPayload?.eventCategory || 'TECH',
-    'TEAM NAME': payload.teamName || '',
-    'TEAM MEMBERS': JSON.stringify(payload.rawPayload?.players || []),
+    'JOB ID': sanitizeSheetCell(payload.__jobId || ''),
+    'ORDER ID': sanitizeSheetCell(payload.orderId || ''),
+    'NAME': sanitizeSheetCell(payload.name || ''),
+    'EMAIL': sanitizeSheetCell(payload.email || ''),
+    'MOBILE NO.': sanitizeSheetCell(payload.phone || ''),
+    'INSTITUTION NAME': sanitizeSheetCell(payload.college || ''),
+    'BRACH & SEM': sanitizeSheetCell(payload.rawPayload?.course || payload.rawPayload?.yearOfStudy || ''),
+    'EVENT NAME': sanitizeSheetCell(payload.eventSlug || ''),
+    'CATEGORY': sanitizeSheetCell(payload.rawPayload?.eventCategory || 'TECH'),
+    'TEAM NAME': sanitizeSheetCell(payload.teamName || ''),
+    'TEAM MEMBERS': sanitizeSheetCell(JSON.stringify(payload.rawPayload?.players || [])),
     'AMOUNT': payload.rawPayload?.amount || 0,
-    'STATUS': payload.paymentStatus || 'completed',
-    'UTR': payload.orderId || '',
+    'STATUS': sanitizeSheetCell(payload.paymentStatus || 'pending'),
+    'UTR': sanitizeSheetCell(payload.utrNumber || payload.orderId || ''),
     'DATE & TIME': new Date().toISOString(),
   };
 

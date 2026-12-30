@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbConnect } from '@/lib/mongodb';
 import Registration from '@/lib/models/Registration';
+import { verifyAdminAuth } from '@/lib/admin-auth';
+import { sanitizeSheetCell } from '@/lib/sanitizer';
 
 export async function GET(req: NextRequest) {
+  if (!(await verifyAdminAuth())) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
+  }
   try {
-    const scriptUrl = process.env.GOOGLE_SCRIPT_URL || process.env.NEXT_PUBLIC_GOOGLE_SCRIPT_URL;
+    const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
 
     if (scriptUrl) {
       try {
@@ -25,19 +30,19 @@ export async function GET(req: NextRequest) {
       const mapped = items.map((item: any) => {
         const payload = item.rawPayload || {};
         return {
-          'ORDER ID': item.orderId || (item._id ? item._id.toString() : ''),
-          'NAME': item.name || payload.fullName || '',
-          'EMAIL': item.email || payload.email || '',
-          'MOBILE NO.': item.phone || payload.phone || '',
-          'INSTITUTION NAME': item.college || payload.college || '',
-          'BRACH & SEM': payload.course || payload.yearOfStudy || '',
-          'EVENT NAME': item.eventSlug || payload.eventSlug || '',
-          'CATEGORY': payload.eventCategory || 'TECH',
-          'TEAM NAME': item.teamName || '',
-          'TEAM MEMBERS': JSON.stringify(item.players || payload.players || []),
+          'ORDER ID': sanitizeSheetCell(item.orderId || (item._id ? item._id.toString() : '')),
+          'NAME': sanitizeSheetCell(item.name || payload.fullName || ''),
+          'EMAIL': sanitizeSheetCell(item.email || payload.email || ''),
+          'MOBILE NO.': sanitizeSheetCell(item.phone || payload.phone || ''),
+          'INSTITUTION NAME': sanitizeSheetCell(item.college || payload.college || ''),
+          'BRACH & SEM': sanitizeSheetCell(payload.course || payload.yearOfStudy || ''),
+          'EVENT NAME': sanitizeSheetCell(item.eventSlug || payload.eventSlug || ''),
+          'CATEGORY': sanitizeSheetCell(payload.eventCategory || 'TECH'),
+          'TEAM NAME': sanitizeSheetCell(item.teamName || ''),
+          'TEAM MEMBERS': sanitizeSheetCell(JSON.stringify(item.players || payload.players || [])),
           'AMOUNT': item.entryFee || 0,
-          'STATUS': item.paymentStatus || 'completed',
-          'UTR': item.orderId || '',
+          'STATUS': sanitizeSheetCell(item.paymentStatus || 'pending'),
+          'UTR': sanitizeSheetCell(item.utrNumber || item.orderId || ''),
           'DATE & TIME': item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
         };
       });
@@ -53,6 +58,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!(await verifyAdminAuth())) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
+  }
   try {
     let body = {};
     try {
@@ -61,7 +69,7 @@ export async function POST(req: NextRequest) {
       // Body empty or non-JSON
     }
 
-    const scriptUrl = process.env.GOOGLE_SCRIPT_URL || process.env.NEXT_PUBLIC_GOOGLE_SCRIPT_URL;
+    const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
 
     if (scriptUrl) {
       try {

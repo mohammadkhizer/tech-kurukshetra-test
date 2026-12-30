@@ -10,7 +10,7 @@ export function sanitizeString(input: unknown): string {
     return '';
   }
 
-  let sanitized = input
+  const sanitized = input
     // Strip null bytes
     .replace(/\0/g, '')
     // Remove script tags and contents
@@ -20,14 +20,7 @@ export function sanitizeString(input: unknown): string {
     .replace(/on\w+='[^']*'/gi, '')
     .replace(/javascript:[^\s]*/gi, '')
     // Strip NoSQL query operator prefix ($)
-    .replace(/^\$/, '')
-    // HTML entity escaping
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#x27;')
-    .replace(/\//g, '&#x2F;');
+    .replace(/^\$/, '');
 
   return sanitized.trim();
 }
@@ -78,6 +71,18 @@ export function decodeHtmlEntities(input: string): string {
  */
 export function sanitizeNoSqlKey(key: string): string {
   return key.replace(/\0/g, '').replace(/^\$/, '').replace(/\./g, '_');
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) by prefixing a single quote.
+ */
+export function sanitizeSheetCell(input: unknown): string {
+  if (input === null || input === undefined) return '';
+  const str = String(input);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
 }
 
 const URL_KEY_REGEX = /^(logoUrl|websiteUrl|imageUrl|bannerImage|profileImageUrl|linkedinUrl|githubUrl|portfolioUrl|resumeUrl|url|src|href)$/i;

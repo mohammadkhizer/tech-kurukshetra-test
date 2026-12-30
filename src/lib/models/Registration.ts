@@ -11,7 +11,10 @@ export interface IRegistration extends Document {
   teamName?: string;
   teamSize?: string;
   eventSlug?: string;
+  utrNumber?: string;
   paymentStatus?: string;
+  paymentTokenHash?: string;
+  paymentTokenExpiresAt?: Date;
   rawPayload?: Schema.Types.Mixed;
 }
 
@@ -26,7 +29,10 @@ const RegistrationSchema: Schema = new Schema(
     teamName: { type: String },
     teamSize: { type: String },
     eventSlug: { type: String, index: true },
-    paymentStatus: { type: String, default: 'completed' },
+    utrNumber: { type: String, unique: true, sparse: true, index: true },
+    paymentStatus: { type: String, default: 'pending' },
+    paymentTokenHash: { type: String, select: false },
+    paymentTokenExpiresAt: { type: Date },
     rawPayload: { type: Schema.Types.Mixed },
   },
   { timestamps: true, toJSON: { virtuals: true }, toObject: { virtuals: true } }

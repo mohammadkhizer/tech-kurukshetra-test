@@ -2,12 +2,12 @@
 
 import { useState, useEffect } from 'react';
 
-function getTargetTimestamp(): number | null {
-  let dateStr: string | undefined = undefined;
+function getTargetTimestamp(overrideDate?: string | null): number | null {
+  let dateStr: string | undefined = overrideDate || undefined;
 
-  if (typeof window !== 'undefined' && (window as any).__EVENT_TARGET_DATE) {
+  if (!dateStr && typeof window !== 'undefined' && (window as any).__EVENT_TARGET_DATE) {
     dateStr = (window as any).__EVENT_TARGET_DATE;
-  } else if (process.env.NEXT_PUBLIC_EVENT_DATE) {
+  } else if (!dateStr && process.env.NEXT_PUBLIC_EVENT_DATE) {
     dateStr = process.env.NEXT_PUBLIC_EVENT_DATE;
   }
 
@@ -57,15 +57,34 @@ export function Countdown() {
 
   useEffect(() => {
     setMounted(true);
-    const target = getTargetTimestamp();
-    setTargetTime(target);
-    setTimeLeft(calculateTimeLeft(target));
+    let intervalId: ReturnType<typeof setInterval> | undefined;
 
-    const intervalId = setInterval(() => {
+    const startTimer = (dateStr?: string | null) => {
+      const target = getTargetTimestamp(dateStr);
+      setTargetTime(target);
       setTimeLeft(calculateTimeLeft(target));
-    }, 1000);
+      if (intervalId) clearInterval(intervalId);
+      intervalId = setInterval(() => {
+        setTimeLeft(calculateTimeLeft(target));
+      }, 1000);
+    };
 
-    return () => clearInterval(intervalId);
+    startTimer();
+
+    fetch('/api/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.data?.eventDate) {
+          startTimer(json.data.eventDate);
+        }
+      })
+      .catch(() => {
+        // Keep env fallback if config endpoint fails
+      });
+
+    return () => {
+      if (intervalId) clearInterval(intervalId);
+    };
   }, []);
 
   if (!mounted || !timeLeft.valid) {

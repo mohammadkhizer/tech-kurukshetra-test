@@ -1,99 +1,115 @@
+import 'server-only';
 import { cookies } from 'next/headers';
 
 const ADMIN_COOKIE_NAME = 'tk_admin_session';
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function getSecretKey(): string {
-  return (
-    process.env.ADMIN_SESSION_SECRET ||
-    process.env.ADMIN_PASSWORD ||
-    'tk_fallback_secret_key_2027_secure'
+  const secret = process.env.ADMIN_SESSION_SECRET;
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      'ADMIN_SESSION_SECRET is missing or shorter than 32 characters. Refusing to sign/verify admin sessions.'
+    );
+  }
+  return secret;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 = typeof btoa !== 'undefined' ? btoa(binary) : Buffer.from(bytes).toString('base64');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  if (typeof atob !== 'undefined') {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  return new Uint8Array(Buffer.from(b64, 'base64'));
+}
+
+async function importHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  return crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    [usage]
   );
 }
 
 /**
- * Simple salt & hash helper using SHA-256 for secure password storage.
+ * Creates an Edge-compatible HMAC-SHA256 signed session token with a random nonce.
  */
-export async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const salt = 'tk_admin_salt_2027_v1';
-  const data = encoder.encode(password + salt);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-export async function verifyPassword(password: string, hash: string): Promise<boolean> {
-  const computedHash = await hashPassword(password);
-  return computedHash === hash;
-}
-
-/**
- * Creates an edge-compatible signed session token containing timestamp, nonce, and hash signature.
- */
-export function createAdminSessionToken(username: string = 'admin'): string {
+export async function createAdminSessionToken(username: string = 'admin'): Promise<string> {
   const secret = getSecretKey();
   const timestamp = Date.now();
-  const nonce = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+  const nonceBytes = new Uint8Array(16);
+  crypto.getRandomValues(nonceBytes);
+  const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
   const payload = `${username}:${timestamp}:${nonce}`;
+  const enc = new TextEncoder();
+  const payloadBytes = enc.encode(payload);
 
-  let hash = 0;
-  const combined = `${payload}:${secret}`;
-  for (let i = 0; i < combined.length; i++) {
-    const char = combined.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  const signature = Math.abs(hash).toString(36);
-  const rawToken = `${payload}:${signature}`;
+  const key = await importHmacKey(secret, 'sign');
+  const sigBuf = await crypto.subtle.sign('HMAC', key, payloadBytes);
 
-  return typeof btoa !== 'undefined'
-    ? btoa(rawToken)
-    : Buffer.from(rawToken).toString('base64');
+  return `${toBase64Url(payloadBytes)}.${toBase64Url(new Uint8Array(sigBuf))}`;
 }
 
 /**
- * Verifies incoming admin session token string. Works natively in Edge Middleware and Node.js.
+ * Verifies an incoming HMAC-SHA256 admin session token. Works in Edge Middleware and Node.js.
  */
-export function verifyAdminSessionToken(token: string): boolean {
+export async function verifyAdminSessionToken(token: string): Promise<boolean> {
   if (!token) return false;
 
   try {
-    const decoded = typeof atob !== 'undefined'
-      ? atob(token)
-      : Buffer.from(token, 'base64').toString('utf-8');
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
 
-    const parts = decoded.split(':');
-    if (parts.length !== 4) return false;
+    const [payloadB64, sigB64] = parts;
+    const payloadBytes = fromBase64Url(payloadB64);
+    const sigBytes = fromBase64Url(sigB64);
 
-    const [user, timestampStr, nonce, signature] = parts;
-    if (!user) return false;
+    const secret = getSecretKey();
+    const key = await importHmacKey(secret, 'verify');
+    const isValidSig = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes as BufferSource,
+      payloadBytes as BufferSource
+    );
+    if (!isValidSig) return false;
+
+    const payloadStr = new TextDecoder().decode(payloadBytes);
+    const fields = payloadStr.split(':');
+    if (fields.length !== 3) return false;
+
+    const [user, timestampStr, nonce] = fields;
+    if (!user || !nonce) return false;
 
     const timestamp = parseInt(timestampStr, 10);
     if (isNaN(timestamp)) return false;
+    if (Date.now() - timestamp > MAX_AGE_MS || timestamp > Date.now() + 60_000) return false;
 
-    // Expiration check (7 days)
-    const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-    if (Date.now() - timestamp > MAX_AGE_MS) return false;
-
-    const secret = getSecretKey();
-    const combined = `${user}:${timestampStr}:${nonce}:${secret}`;
-
-    let hash = 0;
-    for (let i = 0; i < combined.length; i++) {
-      const char = combined.charCodeAt(i);
-      hash = (hash << 5) - hash + char;
-      hash |= 0;
-    }
-    const expectedSignature = Math.abs(hash).toString(36);
-
-    return signature === expectedSignature;
-  } catch (err) {
+    return true;
+  } catch {
     return false;
   }
 }
 
 /**
- * Server-side function to verify admin authentication from cookies.
+ * Server-side helper to verify admin authentication from cookies.
  */
 export async function verifyAdminAuth(): Promise<boolean> {
   const cookieStore = await cookies();
@@ -103,5 +119,24 @@ export async function verifyAdminAuth(): Promise<boolean> {
   return verifyAdminSessionToken(session.value);
 }
 
-export { ADMIN_COOKIE_NAME };
+/**
+ * Returns the authenticated admin username from the session cookie, or null if invalid.
+ */
+export async function getAdminActor(): Promise<string | null> {
+  const cookieStore = await cookies();
+  const session = cookieStore.get(ADMIN_COOKIE_NAME);
+  if (!session?.value) return null;
 
+  const valid = await verifyAdminSessionToken(session.value);
+  if (!valid) return null;
+
+  try {
+    const [payloadB64] = session.value.split('.');
+    const payloadStr = new TextDecoder().decode(fromBase64Url(payloadB64));
+    return payloadStr.split(':')[0] || 'admin';
+  } catch {
+    return 'admin';
+  }
+}
+
+export { ADMIN_COOKIE_NAME };

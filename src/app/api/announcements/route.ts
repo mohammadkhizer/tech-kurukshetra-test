@@ -1,14 +1,17 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { dbConnect } from '@/lib/mongodb';
 import Announcement from '@/lib/models/Announcement';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limit';
 
-export const revalidate = 60;
+export const dynamic = 'force-dynamic';
 
 const CACHE_HEADERS = {
   'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120',
 };
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const limitResult = await checkRateLimit(req, 'public_read', RATE_LIMITS.publicRead.max, RATE_LIMITS.publicRead.windowMs);
+  if (!limitResult.success) return rateLimitResponse(limitResult);
   try {
     const conn = await dbConnect();
     if (conn) {

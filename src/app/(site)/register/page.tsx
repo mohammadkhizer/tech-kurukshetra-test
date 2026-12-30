@@ -152,8 +152,84 @@ function ClosedState() {
   );
 }
 
+/* ─── Late Payment Token Form ─── */
+function LatePaymentForm({ orderId, paymentToken }: { orderId: string; paymentToken: string }) {
+  const [utr, setUtr] = useState('');
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const submitUtr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/payment/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registrationId: orderId, paymentToken, utrNumber: utr.trim() }),
+      });
+      const json = await res.json();
+      setStatusMsg({ ok: res.ok && json.success, text: json.message || (res.ok ? 'UTR recorded.' : 'Verification failed.') });
+    } catch {
+      setStatusMsg({ ok: false, text: 'Network error submitting UTR.' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-md mx-auto my-12 p-6 border border-white/10 bg-black/50 space-y-4">
+      <h2 className="font-headline text-lg uppercase tracking-widest text-white">Complete Late Payment</h2>
+      <p className="text-xs text-muted-foreground font-mono">Order ID: {orderId}</p>
+      <form onSubmit={submitUtr} className="space-y-4">
+        <input
+          type="text"
+          inputMode="numeric"
+          maxLength={12}
+          required
+          value={utr}
+          onChange={(e) => setUtr(e.target.value)}
+          placeholder="Enter 12-digit UPI UTR number"
+          className="w-full px-3 py-2 bg-white/5 border border-white/10 text-sm text-white font-mono"
+        />
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full py-2.5 bg-primary text-black font-headline text-xs uppercase tracking-widest disabled:opacity-50"
+        >
+          {loading ? 'Submitting...' : 'Submit UTR'}
+        </button>
+      </form>
+      {statusMsg && (
+        <p className={`text-xs ${statusMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{statusMsg.text}</p>
+      )}
+    </div>
+  );
+}
+
 /* ─── Dynamic Registration Form Core ─── */
 function DynamicRegisterForm() {
+  const searchParams = useSearchParams();
+  const lateOrderId = searchParams.get('orderId') || '';
+  const [lateToken, setLateToken] = useState('');
+
+  useEffect(() => {
+    if (!lateOrderId || typeof window === 'undefined') return;
+    const hash = window.location.hash || '';
+    const match = hash.match(/(?:^#|&)token=([^&]+)/);
+    if (match?.[1]) {
+      setLateToken(decodeURIComponent(match[1]));
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [lateOrderId]);
+
+  if (lateOrderId && lateToken) {
+    return <LatePaymentForm orderId={lateOrderId} paymentToken={lateToken} />;
+  }
+  return <StandardRegisterForm />;
+}
+
+function StandardRegisterForm() {
   const searchParams = useSearchParams();
   const initialEventParam = searchParams.get('event') || '';
 

@@ -2,13 +2,26 @@ import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { dbConnect } from '@/lib/mongodb';
 import Admin from '@/lib/models/Admin';
-import { ADMIN_COOKIE_NAME, createAdminSessionToken, verifyPassword } from '@/lib/admin-auth';
+import { ADMIN_COOKIE_NAME, createAdminSessionToken } from '@/lib/admin-auth';
+import { verifyPassword, hashPassword, needsRehash } from '@/lib/password-hash';
 import { sanitizeString } from '@/lib/sanitizer';
 import { AdminLoginSchema } from '@/lib/schemas';
 import { logApiRequest } from '@/lib/logger';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
   try {
+    // 1. Per-IP rate limit (5 per 15 min)
+    const ipLimit = await checkRateLimit(
+      req,
+      'admin_login_ip',
+      RATE_LIMITS.adminLogin.max,
+      RATE_LIMITS.adminLogin.windowMs
+    );
+    if (!ipLimit.success) {
+      return rateLimitResponse(ipLimit);
+    }
+
     const rawBody = await req.json();
     const parsed = AdminLoginSchema.safeParse(rawBody);
 
@@ -23,7 +36,20 @@ export async function POST(req: NextRequest) {
     const { username: rawUsername, password } = parsed.data;
     const username = sanitizeString(rawUsername)?.toLowerCase();
 
-    // Query DB via Mongoose query builder (parameterized)
+    // 2. Per-account rate limit (5 per 15 min)
+    if (username) {
+      const accountLimit = await checkRateLimit(
+        req,
+        'admin_login_acct',
+        RATE_LIMITS.adminLogin.max,
+        RATE_LIMITS.adminLogin.windowMs,
+        username
+      );
+      if (!accountLimit.success) {
+        return rateLimitResponse(accountLimit);
+      }
+    }
+
     const conn = await dbConnect();
     if (conn) {
       const adminDoc = await Admin.findOne({
@@ -40,16 +66,21 @@ export async function POST(req: NextRequest) {
 
         const isPasswordValid = await verifyPassword(password, adminDoc.passwordHash);
         if (isPasswordValid) {
+          // Transparently upgrade legacy SHA-256 hashes to scrypt on login
+          if (needsRehash(adminDoc.passwordHash)) {
+            adminDoc.passwordHash = await hashPassword(password);
+            await adminDoc.save();
+          }
+
           const cookieStore = await cookies();
-          // Regenerate session ID & signed token to prevent session fixation
-          const sessionToken = createAdminSessionToken(adminDoc.username);
+          const sessionToken = await createAdminSessionToken(adminDoc.username);
 
           cookieStore.set(ADMIN_COOKIE_NAME, sessionToken, {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
             sameSite: 'strict',
             path: '/',
-            maxAge: 60 * 60 * 24 * 7, // 7 days
+            maxAge: 60 * 60 * 24 * 7,
           });
 
           return NextResponse.json({
@@ -65,7 +96,6 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Generic error message on failure — does not reveal whether username or password was wrong
     return NextResponse.json(
       { success: false, message: 'Invalid username or password.' },
       { status: 401 }

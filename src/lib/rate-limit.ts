@@ -1,76 +1,115 @@
-import { NextRequest } from 'next/server';
+import 'server-only';
+import { NextRequest, NextResponse } from 'next/server';
+import { dbConnect } from '@/lib/mongodb';
+import RateLimit from '@/lib/models/RateLimit';
 
-interface RateLimitRecord {
-  count: number;
-  resetTime: number;
+export interface RateLimitResult {
+  success: boolean;
+  limit: number;
+  remaining: number;
+  resetInSeconds: number;
 }
 
-const rateLimitStore = new Map<string, RateLimitRecord>();
+export const RATE_LIMITS = {
+  adminLogin: {
+    max: parseInt(process.env.RATE_LIMIT_LOGIN_MAX || '5', 10),
+    windowMs: parseInt(process.env.RATE_LIMIT_LOGIN_WINDOW_MS || String(15 * 60 * 1000), 10),
+  },
+  registrationPayment: {
+    max: parseInt(process.env.RATE_LIMIT_REG_MAX || '10', 10),
+    windowMs: parseInt(process.env.RATE_LIMIT_REG_WINDOW_MS || String(10 * 60 * 1000), 10),
+  },
+  contactFeedback: {
+    max: parseInt(process.env.RATE_LIMIT_CONTACT_MAX || '5', 10),
+    windowMs: parseInt(process.env.RATE_LIMIT_CONTACT_WINDOW_MS || String(10 * 60 * 1000), 10),
+  },
+  publicRead: {
+    max: parseInt(process.env.RATE_LIMIT_READ_MAX || '100', 10),
+    windowMs: parseInt(process.env.RATE_LIMIT_READ_WINDOW_MS || String(60 * 1000), 10),
+  },
+};
 
 /**
- * Clean up expired rate limit entries every 5 minutes to prevent memory leaks.
+ * Extracts client IP only from headers reliably set by the hosting proxy (Vercel / reverse proxy).
  */
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, record] of rateLimitStore.entries()) {
-    if (now > record.resetTime) {
-      rateLimitStore.delete(key);
-    }
-  }
-}, 5 * 60 * 1000);
-
 export function getClientIp(req: NextRequest): string {
-  const forwardedFor = req.headers.get('x-forwarded-for');
-  if (forwardedFor) {
-    return forwardedFor.split(',')[0].trim();
+  const vercelIp = req.headers.get('x-vercel-forwarded-for');
+  if (vercelIp) {
+    return vercelIp.split(',')[0].trim();
   }
   const realIp = req.headers.get('x-real-ip');
   if (realIp) {
     return realIp.trim();
   }
+  const forwardedFor = req.headers.get('x-forwarded-for');
+  if (forwardedFor) {
+    return forwardedFor.split(',')[0].trim();
+  }
   return '127.0.0.1';
 }
 
-export function checkRateLimit(
+/**
+ * Shared MongoDB TTL atomic counter rate limiter.
+ */
+export async function checkRateLimit(
   req: NextRequest,
-  actionKey: string = 'general',
-  maxRequests: number = 5,
-  windowMs: number = 15 * 60 * 1000 // 15 minutes default
-): { success: boolean; limit: number; remaining: number; resetInSeconds: number } {
-  const ip = getClientIp(req);
-  const key = `${actionKey}:${ip}`;
+  actionKey: string,
+  maxRequests: number,
+  windowMs: number,
+  customIdentifier?: string
+): Promise<RateLimitResult> {
   const now = Date.now();
+  const bucket = Math.floor(now / windowMs);
+  const windowEndMs = (bucket + 1) * windowMs;
+  const resetInSeconds = Math.max(1, Math.ceil((windowEndMs - now) / 1000));
 
-  const record = rateLimitStore.get(key);
+  const identifier = customIdentifier || getClientIp(req);
+  const key = `${actionKey}:${identifier}:${bucket}`;
 
-  if (!record || now > record.resetTime) {
-    const newRecord: RateLimitRecord = {
-      count: 1,
-      resetTime: now + windowMs,
-    };
-    rateLimitStore.set(key, newRecord);
+  try {
+    const conn = await dbConnect();
+    if (!conn) {
+      return { success: true, limit: maxRequests, remaining: maxRequests, resetInSeconds };
+    }
+
+    const doc = await RateLimit.findOneAndUpdate(
+      { key },
+      {
+        $inc: { count: 1 },
+        $setOnInsert: { expiresAt: new Date(windowEndMs + 5000) },
+      },
+      { upsert: true, new: true }
+    ).lean() as { count: number } | null;
+
+    const count = doc?.count ?? 1;
+    const remaining = Math.max(0, maxRequests - count);
+
     return {
-      success: true,
+      success: count <= maxRequests,
       limit: maxRequests,
-      remaining: maxRequests - 1,
-      resetInSeconds: Math.ceil(windowMs / 1000),
+      remaining,
+      resetInSeconds,
     };
+  } catch (err) {
+    console.error('[RateLimit] Store error (failing open):', err);
+    return { success: true, limit: maxRequests, remaining: maxRequests, resetInSeconds };
   }
+}
 
-  if (record.count >= maxRequests) {
-    return {
+export function rateLimitResponse(result: RateLimitResult, message?: string): NextResponse {
+  return NextResponse.json(
+    {
       success: false,
-      limit: maxRequests,
-      remaining: 0,
-      resetInSeconds: Math.ceil((record.resetTime - now) / 1000),
-    };
-  }
-
-  record.count += 1;
-  return {
-    success: true,
-    limit: maxRequests,
-    remaining: maxRequests - record.count,
-    resetInSeconds: Math.ceil((record.resetTime - now) / 1000),
-  };
+      message: message || `Too many requests. Please try again in ${result.resetInSeconds} seconds.`,
+    },
+    {
+      status: 429,
+      headers: {
+        'Retry-After': String(result.resetInSeconds),
+        'X-RateLimit-Limit': String(result.limit),
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(result.resetInSeconds),
+      },
+    }
+  );
 }

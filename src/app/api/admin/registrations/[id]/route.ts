@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import { dbConnect } from '@/lib/mongodb';
 import Registration from '@/lib/models/Registration';
+import { verifyAdminAuth } from '@/lib/admin-auth';
 
 export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (!(await verifyAdminAuth())) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
+  }
   try {
     const { id } = await params;
     if (!id) {
@@ -31,7 +35,7 @@ export async function DELETE(
     const deletedRecord = await Registration.findOneAndDelete(query);
 
     // Also forward delete action to Google Apps Script if URL is configured
-    const scriptUrl = process.env.GOOGLE_SCRIPT_URL || process.env.NEXT_PUBLIC_GOOGLE_SCRIPT_URL;
+    const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
     if (scriptUrl) {
       try {
         await fetch(scriptUrl, {
@@ -73,6 +77,9 @@ export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (!(await verifyAdminAuth())) {
+    return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
+  }
   try {
     const { id } = await params;
     const body = await req.json();
@@ -93,7 +100,7 @@ export async function PUT(
     });
 
     // Forward update to Google Script if configured
-    const scriptUrl = process.env.GOOGLE_SCRIPT_URL || process.env.NEXT_PUBLIC_GOOGLE_SCRIPT_URL;
+    const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
     if (scriptUrl) {
       try {
         await fetch(scriptUrl, {
