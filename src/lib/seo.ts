@@ -80,6 +80,19 @@ export const ORGANIZATION_SCHEMA = {
   },
 };
 
+// ── WebSite schema (homepage entity) ──────────────────────────────────────────
+export const WEBSITE_SCHEMA = {
+  '@context': 'https://schema.org',
+  '@type'   : 'WebSite',
+  name      : `${SITE_NAME} ${EVENT_YEAR}`,
+  url       : SITE_URL,
+  publisher : {
+    '@type': 'Organization',
+    name   : SITE_NAME,
+    url    : SITE_URL,
+  },
+};
+
 // ── Festival / Event schema (homepage overview) ───────────────────────────────
 export const FESTIVAL_SCHEMA = {
   '@context'            : 'https://schema.org',
@@ -138,7 +151,7 @@ export const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   },
   {
     question: `What events are at Tech Kurukshetra ${EVENT_YEAR}?`,
-    answer  : `Tech Kurukshetra ${EVENT_YEAR} features 12 arenas: 5 technical events (Hackathon, Project Showcase, Hands-on Tech Workshop, Code Sprint, Digital Forensics Hunt / CTF) and 7 non-technical events (BGMI, Valorant, Chess, Badminton, Volleyball, Carrom, Rangoli). Each event has specific team-size requirements and registration deadlines listed on the Arenas page.`,
+    answer  : `Tech Kurukshetra ${EVENT_YEAR} features 12 arenas: 5 technical events (Hackathon, Project Showcase, Hands-on Tech Workshop, Code Sprint, Digital Forensics Hunt) and 7 non-technical events (BGMI Esports Arena, Free Fire, Night Life Cultural Stage, Campus Treasure Hunt, Tech & Pop-Culture Quiz, Box Cricket Tournament, Smash Volleyball Championship). Each event has specific team-size requirements and rules listed on the Arenas page.`,
   },
 ];
 

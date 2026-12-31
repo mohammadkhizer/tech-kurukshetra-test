@@ -10,6 +10,7 @@ import { SponsorMarqueeClient } from '@/components/home/sponsor-marquee-client';
 import {
   buildPageMeta,
   ORGANIZATION_SCHEMA,
+  WEBSITE_SCHEMA,
   FESTIVAL_SCHEMA,
   FAQ_SCHEMA,
 } from '@/lib/seo';
@@ -36,6 +37,11 @@ export default function Home() {
         id="org-schema"
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(ORGANIZATION_SCHEMA) }}
+      />
+      <Script
+        id="website-schema"
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(WEBSITE_SCHEMA) }}
       />
       <Script
         id="festival-schema"
